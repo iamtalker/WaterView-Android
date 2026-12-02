@@ -2164,30 +2164,39 @@ open class ViewerActivity : AppCompatActivity() {
         // granted folder would be taken for it
         val pathless = uri.authority != "com.android.externalstorage.documents"
         val size = sizeOf(uri)
-        if (pathless) {
-            contentResolver.persistedUriPermissions
-                .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
-                .firstNotNullOfOrNull { grant -> findByNameIn(grant.uri, name, size)?.let { grant.uri to it } }
-                ?.let { (tree, doc) ->
-                    openFromFolder(tree, doc)
-                    return
-                }
-        }
         // Otherwise the picker opens on the photo's own folder, and one tap grants it
-        onFolderPicked = { tree ->
-            val held = tree?.takeIf { it.isFolderOf(photoDoc) }
-            val inside = if (pathless && held == null && tree != null) findByNameIn(tree, name, size) else null
-            if (held != null || (tree != null && inside != null)) {
-                val granted = (held ?: tree)!!
-                runCatching {
-                    contentResolver.takePersistableUriPermission(granted, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                openFromFolder(granted, inside ?: photoDoc)
-            } else {
-                showPicture(container, uri, name, ext)
+        fun grantAndOpen(granted: Uri, doc: String) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(granted, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            openFromFolder(granted, doc)
         }
-        folderPicker.launch(folderOf(uri))
+        fun askForFolder() {
+            onFolderPicked = { tree ->
+                val held = tree?.takeIf { it.isFolderOf(photoDoc) }
+                when {
+                    held != null -> grantAndOpen(held, photoDoc)
+                    pathless && tree != null -> offMain({ inside: String? ->
+                        if (inside != null) grantAndOpen(tree, inside) else showPicture(container, uri, name, ext)
+                    }) { app -> findPhotoIn(app, tree, uri, name, size) }
+                    else -> showPicture(container, uri, name, ext)
+                }
+            }
+            folderPicker.launch(folderOf(uri))
+        }
+        if (!pathless) {
+            askForFolder()
+            return
+        }
+        val grants = contentResolver.persistedUriPermissions
+            .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
+            .map { it.uri }
+        // Looking through folders takes a while, so not on the main thread
+        offMain({ found: Pair<Uri, String>? ->
+            if (found != null) openFromFolder(found.first, found.second) else askForFolder()
+        }) { app ->
+            grants.firstNotNullOfOrNull { tree -> findPhotoIn(app, tree, uri, name, size)?.let { tree to it } }
+        }
     }
 
     /** The size of the document in bytes, or 0 when its provider does not say. */
@@ -2196,12 +2205,21 @@ open class ViewerActivity : AppCompatActivity() {
             ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L }
     }.getOrNull() ?: 0L
 
-    /** The id, inside the folder granted as [tree], of a file called [name] and of [size] bytes, if there is one. */
-    private fun findByNameIn(tree: Uri, name: String, size: Long): String? {
+    /**
+     * The id, inside the folder granted as [tree] or a folder under it, of the photo handed over as
+     * [photo], if it is there. Not for the main thread.
+     */
+    private fun findPhotoIn(app: Context, tree: Uri, photo: Uri, name: String, size: Long): String? {
         val root = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
-        return childrenOf(contentResolver, tree, root)
-            ?.firstOrNull { it.name == name && (size <= 0L || it.size <= 0L || it.size == size) }
-            ?.docId
+        val resolver = app.contentResolver
+        return findInFolders(root, name, size, { childrenOf(resolver, tree, it) }) { doc ->
+            runCatching {
+                resolver.openInputStream(photo)!!.use { asked ->
+                    resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, doc))!!
+                        .use { sameBytes(asked, it) }
+                }
+            }.getOrDefault(false)
+        }
     }
 
     /** The granted folder that holds the document [docId], if any. */
