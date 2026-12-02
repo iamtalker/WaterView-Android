@@ -2124,10 +2124,12 @@ open class ViewerActivity : AppCompatActivity() {
      */
     private fun showPhotos(container: FrameLayout, uri: Uri, name: String, mime: String?) {
         val opened = ChildDoc(DocumentsContract.getDocumentId(uri), name, mime.orEmpty(), 0, 0)
-        val pager = PhotoPager(this, uri, opened, photoHost)
+        appliedMangaConfig = mangaConfig()
+        val pager = PhotoPager(this, uri, opened, photoHost, rightToLeft = Settings.mangaRightToLeft(this))
         photoPager = pager
         countsPhotos = true
         container.addView(pager.view, matchParent())
+        pointSeekBarTheWayPagesRead()
         offMain({ found: Pair<List<ChildDoc>, Int>? ->
             photosListed = true
             Diag.log(this, "photos: folder listing ${found?.first?.size ?: "failed"} at ${found?.second}, tree=${DocumentsContract.isTreeUri(uri)}")
@@ -2263,10 +2265,14 @@ open class ViewerActivity : AppCompatActivity() {
         countsPhotos = true
         findViewById<MaterialToolbar>(R.id.toolbar).menu.findItem(R.id.action_delete).isVisible = false
         container.addView(pager.view, matchParent())
-        // The position bar fills the way the pages are read
+        pointSeekBarTheWayPagesRead()
+        pager.fill(docs, at)
+    }
+
+    /** The position bar fills the way the pages are read. */
+    private fun pointSeekBarTheWayPagesRead() {
         findViewById<SeekBar>(R.id.pdfPageSeek).layoutDirection =
             if (Settings.mangaRightToLeft(this)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        pager.fill(docs, at)
     }
 
     /**
