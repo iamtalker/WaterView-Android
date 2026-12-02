@@ -2979,8 +2979,14 @@ open class ViewerActivity : AppCompatActivity() {
         if (photoPager != null && DocumentsContract.isTreeUri(current) && ArchiveProvider.parse(current) == null) {
             return openNextVolume()
         }
-        // A page inside a zip goes on to the next zip in the folder, the zip being the document in the folder
-        val archive = ArchiveProvider.parse(current)?.archive
+        // A comic inside a zip may have its next volume inside the zip too, which takes reading to find
+        val entry = ArchiveProvider.parse(current)
+        if (photoPager != null && entry != null) {
+            openNextFromArchive(entry)
+            return true
+        }
+        // Anything else inside a zip goes on to the next zip in the folder, the zip being the document in the folder
+        val archive = entry?.archive
         val source = archive ?: current
         val id = runCatching { DocumentsContract.getDocumentId(source) }.getOrNull() ?: return false
         val files = if (archive != null) {
@@ -2993,15 +2999,67 @@ open class ViewerActivity : AppCompatActivity() {
         }
         val at = files.indexOfFirst { DocumentsContract.getDocumentId(it) == id }
         val next = files.getOrNull(at + 1)?.takeIf { at >= 0 } ?: return false
-        savePosition()
-        startActivity(
-            Intent()
-                .setClassName(this, ViewerActivity.INTERNAL_VIEWER)
-                .setData(next)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        )
-        finish()
+        openInPlace(next)
         return true
+    }
+
+    /** Opens [next] where this document is, keeping the place left in this one. */
+    private fun openInPlace(next: Uri, pages: List<Uri>? = null) {
+        savePosition()
+        val intent = Intent()
+            .setClassName(this, INTERNAL_VIEWER)
+            .setData(next)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (pages != null) intent.putStringArrayListExtra(EXTRA_ARCHIVE_PHOTOS, ArrayList(pages.map(Uri::toString)))
+        startActivity(intent)
+        finish()
+    }
+
+    /** Set while the next volume is being looked for, so a second tap does not open it twice. */
+    private var lookingForNext = false
+
+    /**
+     * From the last page of a comic in a zip, opens what comes next: the next volume's folder in the
+     * same zip; failing that the next zip beside this one, inside the zip that holds it or, at the
+     * outermost, in the phone's folder. Stays put when there is none.
+     */
+    private fun openNextFromArchive(page: EntryRef) {
+        if (lookingForNext) return
+        lookingForNext = true
+        val app = applicationContext
+        kotlin.concurrent.thread {
+            val found = runCatching { findNextFromArchive(app, page) }.getOrNull()
+            runOnUiThread {
+                lookingForNext = false
+                if (found != null && !isFinishing && !isDestroyed) openInPlace(found.first, found.second)
+            }
+        }
+    }
+
+    /** What to open, and for a folder of pages all of them. Reads zip indexes, so not on the main thread. */
+    private fun findNextFromArchive(app: Context, page: EntryRef): Pair<Uri, List<Uri>?>? {
+        val entries = archiveEntries(app, page.archive) ?: return null
+        nextComicFolder(entries, page.location.headerOffset)?.let { folder ->
+            val pages = folder.map { ArchiveProvider.uriFor(app, page.archive, it) }
+            return pages.first() to pages
+        }
+        // This zip is read to its end: on to the zip after it, climbing out while there is none
+        var zip = page.archive
+        while (true) {
+            val inner = ArchiveProvider.parse(zip) ?: break
+            val beside = archiveEntries(app, inner.archive) ?: return null
+            nextZipEntry(beside, inner.location.headerOffset)?.let {
+                return ArchiveProvider.uriFor(app, inner.archive, it) to null
+            }
+            zip = inner.archive
+        }
+        val id = runCatching { DocumentsContract.getDocumentId(zip) }.getOrNull() ?: return null
+        val files = siblingsOf(app, zip) { name ->
+            val lower = name.lowercase()
+            lower.endsWith(".zip") || lower.endsWith(".cbz")
+        }
+        val at = files.indexOfFirst { DocumentsContract.getDocumentId(it) == id }
+        return files.getOrNull(at + 1)?.takeIf { at >= 0 }?.let { it to null }
     }
 
     /**
