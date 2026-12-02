@@ -107,6 +107,9 @@ open class ViewerActivity : AppCompatActivity() {
         /** How fast a swipe must go, in px a second, to turn a WebView page. */
         const val SLIDE_MIN_VELOCITY = 250f
 
+        /** How far across the pages a swipe past a comic's last page has to go, as a share of their width. */
+        private const val PAST_END_SWIPE = 0.15f
+
         /**
          * Opens a PDF in the simple view whatever the WebView, so that a phone pdf.js runs on can
          * show it. Read only by a debuggable build: see [pdfRouteHere].
@@ -286,8 +289,8 @@ open class ViewerActivity : AppCompatActivity() {
         findViewById<View>(R.id.bottomSettings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        findViewById<View>(R.id.bottomPrev).setOnClickListener { turnPage(forward = false, pageButton = true) }
-        findViewById<View>(R.id.bottomNext).setOnClickListener { turnPage(forward = true, pageButton = true) }
+        findViewById<View>(R.id.bottomPrev).setOnClickListener { turnPage(forward = readsRightToLeft, pageButton = true) }
+        findViewById<View>(R.id.bottomNext).setOnClickListener { turnPage(forward = !readsRightToLeft, pageButton = true) }
         findViewById<SeekBar>(R.id.pdfPageSeek).setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
@@ -2106,8 +2109,8 @@ open class ViewerActivity : AppCompatActivity() {
         val centreHigh = 1f - centreLow
         val inMiddle = fy in CENTRE_LOW..CENTRE_HIGH && fx in centreLow..centreHigh
         when {
-            fx < edgeFraction -> turnPage(forward = false)
-            fx > 1f - edgeFraction -> turnPage(forward = true)
+            fx < edgeFraction -> turnPage(forward = readsRightToLeft)
+            fx > 1f - edgeFraction -> turnPage(forward = !readsRightToLeft)
             inMiddle -> toggleReaderControls()
         }
     }
@@ -2260,8 +2263,18 @@ open class ViewerActivity : AppCompatActivity() {
         countsPhotos = true
         findViewById<MaterialToolbar>(R.id.toolbar).menu.findItem(R.id.action_delete).isVisible = false
         container.addView(pager.view, matchParent())
+        // The position bar fills the way the pages are read
+        findViewById<SeekBar>(R.id.pdfPageSeek).layoutDirection =
+            if (Settings.mangaRightToLeft(this)) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         pager.fill(docs, at)
     }
+
+    /**
+     * Whether the comic on show is read right to left, so that the left edge and the left button go on
+     * and the right ones go back. A swipe needs no telling: the pager lays its pages out that way.
+     */
+    private val readsRightToLeft: Boolean
+        get() = photoPager?.view?.layoutDirection == View.LAYOUT_DIRECTION_RTL
 
     private val photoHost = object : PhotoPager.Host {
         override fun look(uri: Uri, ext: String, then: (PhotoPager.Look) -> Unit) =
@@ -3001,6 +3014,50 @@ open class ViewerActivity : AppCompatActivity() {
         val next = files.getOrNull(at + 1)?.takeIf { at >= 0 } ?: return false
         openInPlace(next)
         return true
+    }
+
+    /** Where a drag that began on a comic's last page started, or null when this touch is not one. */
+    private var pastEndFrom: Pair<Float, Float>? = null
+
+    /**
+     * Watches for a swipe onward from a comic's last page, which the pager has no page to answer with,
+     * and goes on to the next volume as the edge tap does. Watched here, above the pager and its
+     * pictures, so that neither one taking the drag for itself hides it. It only looks: every touch
+     * goes on to the views as it would have.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> pastEndFrom = (event.rawX to event.rawY).takeIf { mayGoPastEnd(event) }
+            // Two fingers are a pinch, not a page turn
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> pastEndFrom = null
+            MotionEvent.ACTION_UP -> {
+                val from = pastEndFrom
+                pastEndFrom = null
+                val pager = photoPager
+                if (from != null && pager != null && pager.onLastPage) {
+                    val dx = event.rawX - from.first
+                    val dy = event.rawY - from.second
+                    // Onward is a drag to the left, or to the right where the pages read right to left
+                    val onward = if (pager.view.layoutDirection == View.LAYOUT_DIRECTION_RTL) dx else -dx
+                    if (onward >= pager.view.width * PAST_END_SWIPE && onward > kotlin.math.abs(dy)) {
+                        // After the views have had the lift of the finger, since this may close the screen
+                        pager.view.post { if (!isFinishing) openNextInFolder() }
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** Whether a touch starting here could be that swipe: on the pages, at the last one, not zoomed in. */
+    private fun mayGoPastEnd(down: MotionEvent): Boolean {
+        val pager = photoPager ?: return false
+        if (!photosListed || !atLastPage()) return false
+        val pages = Rect()
+        if (!pager.view.getGlobalVisibleRect(pages) || !pages.contains(down.x.toInt(), down.y.toInt())) return false
+        // A drag across a picture zoomed into is looking around it
+        val still = pager.stillShown ?: return true
+        return !still.isReady || still.scale <= still.minScale * 1.01f
     }
 
     /** Opens [next] where this document is, keeping the place left in this one. */
