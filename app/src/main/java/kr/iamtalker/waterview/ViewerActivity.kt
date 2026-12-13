@@ -3295,7 +3295,10 @@ open class ViewerActivity : AppCompatActivity() {
         val comic = photoPager
         if (comic != null) {
             val comicKey = bookmarkKey() ?: return
-            if (comic.fileCount >= 2) Positions.save(this, comicKey, comic.currentFile + 1, comic.fileCount)
+            if (comic.fileCount >= 2) {
+                Positions.save(this, comicKey, comic.currentFile + 1, comic.fileCount)
+                ZipPlaces.save(this, comic.shown)
+            }
             return
         }
         val key = positionKey ?: return

@@ -105,6 +105,10 @@ internal class ArchiveTree(private val entries: List<ArchiveEntry>) {
 
     fun has(folder: String) = walk(folder, make = false) != null
 
+    /** The file at [offset] in the archive, or null when there is none there. */
+    fun fileAt(offset: Long): ArchiveEntry? =
+        entries.firstOrNull { !it.isDirectory && it.location.headerOffset == offset }
+
     /**
      * The folders and files directly inside [folder], ordered and filtered exactly as the
      * folder browser orders and filters a folder on the phone, by the same function.
@@ -219,7 +223,8 @@ internal class ArchiveBrowser(
 
     /** What reading the index came to: the archive's folders, or what to say instead. */
     private sealed interface Listing {
-        class Ready(val tree: ArchiveTree, val codePage: Charset?) : Listing
+        /** [lastRead] is where the file read last is, when the zip is being opened afresh. */
+        class Ready(val tree: ArchiveTree, val codePage: Charset?, val lastRead: Long?) : Listing
         class Failed(val message: Int) : Listing
     }
 
@@ -276,8 +281,9 @@ internal class ArchiveBrowser(
     private fun load() {
         val quiet = announceAfterADelay()
         val chosen = ZipNames.CHOICES.firstOrNull { it.first == codePage }?.second
+        val resume = autoOpenComic
         loader.execute {
-            val result = read(chosen)
+            val result = read(chosen, resume)
             main.post {
                 quiet()
                 if (activity.isDestroyed) return@post
@@ -303,7 +309,10 @@ internal class ArchiveBrowser(
                         // Offered only where the names needed a code page, since everywhere
                         // else it would change nothing: they said what they were
                         toolbar.menu.findItem(R.id.action_name_encoding)?.isVisible = result.codePage != null
-                        show(folder.takeIf(result.tree::has).orEmpty())
+                        // Back to the file read last, with its folder's list underneath
+                        val last = result.lastRead?.let(result.tree::fileAt)?.takeIf { it.readable }
+                        show(last?.path?.substringBeforeLast('/', "") ?: folder.takeIf(result.tree::has).orEmpty())
+                        last?.let(::open)
                     }
                     is Listing.Failed -> {
                         // Nothing of an earlier reading is left to go back into: it was of a file
@@ -341,7 +350,7 @@ internal class ArchiveBrowser(
         }
     }
 
-    private fun read(chosen: Charset?): Listing = try {
+    private fun read(chosen: Charset?, resume: Boolean): Listing = try {
         val afd = activity.contentResolver.openAssetFileDescriptor(archive, "r")
         val source = afd?.let { ZipSource.open(it, activity.cacheDir) }
         when {
@@ -352,7 +361,8 @@ internal class ArchiveBrowser(
             }
             else -> source.use {
                 val index = ZipReader.index(it, codePage = chosen)
-                Listing.Ready(ArchiveTree(index.entries), index.codePage)
+                val lastRead = if (resume) ZipPlaces.lastRead(activity, archive) else null
+                Listing.Ready(ArchiveTree(index.entries), index.codePage, lastRead)
             }
         }
     } catch (_: ZipReader.TooLarge) {
