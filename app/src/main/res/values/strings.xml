@@ -9,6 +9,7 @@
     <string name="split_wide_pages">가로로 긴 그림을 반으로 나눠 보기</string>
     <string name="pdf_settings">PDF 보기</string>
     <string name="pdf_reading_mode">페이지 넘김 방식</string>
+    <string name="book_settings">EPUB 보기</string>
     <string name="text_settings">TXT 보기</string>
     <string name="text_reading_mode">페이지 넘김 방식 (Markdown 등)</string>
     <string name="text_reading_mode_scroll">세로 스크롤</string>

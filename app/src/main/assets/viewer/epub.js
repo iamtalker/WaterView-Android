@@ -280,18 +280,36 @@ var vwEpub = (function () {
   var readSheets = bag();
 
   var host = document.getElementById("book");
-  var shadow = host.attachShadow({ mode: "open" });
-  var bookSheets = document.createElement("div");
-  var page = document.createElement("div");
+  /* Read a screen at a time, by taps and swipes, or else as one long scroll */
+  var paged = vwParams.get("pageMode") === "1";
+  /*
+   * The chapters on the page, in reading order. A scrolled book has the ones around the screen,
+   * one under another, and a paged one only the one being read. Each has a shadow tree of its
+   * own, so that one chapter's stylesheets cannot reach the next. The variables below that say
+   * "the chapter on the page" are those of [current], the one at the top of the screen: see use().
+   */
+  var leaves = [];
+  var current = null;
+  var shadow = null;
+  var bookSheets = null;
+  var page = null;
   /* A chapter's @font-face rules, which do nothing inside a shadow tree */
-  var faces = document.createElement("style");
+  var faces = null;
+  /* Counts the times the page was cleared for another chapter, so that a neighbour still being
+     read for the old one is dropped */
+  var epoch = 0;
+  /* Set while show() is still dressing its chapter: none is joined to it until it is done */
+  var dressing = false;
+  /* Set while a neighbouring chapter is being put on the page */
+  var growing = false;
+  /* Whether the book goes from right to left */
+  var rtlBook = false;
   var EMPTY = document.createElement("div");
 
   var bar = document.getElementById("epub-bar");
   var where = document.getElementById("epub-where");
-  var turnBar = document.getElementById("epub-turn");
-  var prev = document.getElementById("epub-prev");
-  var next = document.getElementById("epub-next");
+  /* Covers the line cut by the foot of the screen, on a paged book */
+  var mask = document.getElementById("epub-mask");
   var panel = document.getElementById("epub-contents");
   var list = document.getElementById("epub-contents-list");
   var openContents = document.getElementById("epub-contents-open");
@@ -325,24 +343,103 @@ var vwEpub = (function () {
     return is;
   }
 
-  (function () {
+  var clips = widens();
+
+  function makeLeaf() {
+    var leaf = {
+      i: -1, dead: false, el: document.createElement("div"), bookSheets: document.createElement("div"),
+      page: document.createElement("div"), faces: document.createElement("style"),
+      held: bag(), setToFit: [], onPage: null, drawn: null, watching: null
+    };
     var base = document.createElement("style");
     var guard = document.createElement("style");
     base.textContent = BOOK_CSS;
     guard.textContent = GUARD_CSS;
-    page.className = "vw-page vw-flow";
+    leaf.el.className = "vw-leaf";
+    leaf.shadow = leaf.el.attachShadow({ mode: "open" });
+    leaf.page.className = "vw-page vw-flow";
     // On such an engine the book's box cuts off what runs past it, and the page is what a
     // positioned thing is placed against, as containment makes it everywhere else. Only
     // there, since a box that cuts off is also what position: sticky in a book sticks to.
-    if (widens()) {
-      host.style.overflowX = "hidden";
-      page.style.position = "relative";
+    if (clips) {
+      leaf.el.style.overflowX = "hidden";
+      leaf.page.style.position = "relative";
     }
-    shadow.appendChild(base);
-    shadow.appendChild(bookSheets);
-    shadow.appendChild(guard);
-    shadow.appendChild(page);
-    document.head.appendChild(faces);
+    leaf.shadow.appendChild(base);
+    leaf.shadow.appendChild(leaf.bookSheets);
+    leaf.shadow.appendChild(guard);
+    leaf.shadow.appendChild(leaf.page);
+    leaf.shadow.addEventListener("click", function (e) { linked(leaf, e); });
+    // A middle click is not a click, and would open the link in a page of its own
+    leaf.shadow.addEventListener("auxclick", function (e) {
+      if (linkAt(e.target)) e.preventDefault();
+    });
+    document.head.appendChild(leaf.faces);
+    return leaf;
+  }
+
+  /* Makes [leaf] the chapter the variables speak of, answering the one they spoke of */
+  function use(leaf) {
+    var was = current;
+    if (leaf === was) return was;
+    if (was) {
+      was.held = held;
+      was.setToFit = setToFit;
+      was.onPage = onPage;
+      was.drawn = drawn;
+      was.watching = watching;
+    }
+    current = leaf;
+    shadow = leaf.shadow;
+    bookSheets = leaf.bookSheets;
+    page = leaf.page;
+    faces = leaf.faces;
+    held = leaf.held;
+    setToFit = leaf.setToFit;
+    onPage = leaf.onPage;
+    drawn = leaf.drawn;
+    watching = leaf.watching;
+    return was;
+  }
+
+  /* Does [work] on [leaf], leaving the variables as they were */
+  function within(leaf, work) {
+    var was = use(leaf);
+    try {
+      return work();
+    } finally {
+      use(was);
+    }
+  }
+
+  /* Takes a chapter that is not the current one off the page, with what was made for it */
+  function drop(leaf) {
+    leaf.dead = true;
+    for (var path in leaf.held) {
+      leaf.held[path].then(function (url) { if (url) URL.revokeObjectURL(url); });
+    }
+    leaf.held = bag();
+    if (leaf.watching) leaf.watching.disconnect();
+    if (leaf.faces.parentNode) leaf.faces.parentNode.removeChild(leaf.faces);
+    if (leaf.el.parentNode) leaf.el.parentNode.removeChild(leaf.el);
+  }
+
+  /* Takes every chapter but the current one off the page */
+  function alone() {
+    epoch++;
+    while (leaves.length) {
+      var leaf = leaves.pop();
+      if (leaf !== current) drop(leaf);
+    }
+    leaves.push(current);
+  }
+
+  (function () {
+    var first = makeLeaf();
+    host.appendChild(first.el);
+    use(first);
+    leaves.push(first);
+    if (paged) document.documentElement.classList.add("vw-paged");
   })();
 
   /* An error the reader is shown under a title of its own */
@@ -612,7 +709,7 @@ var vwEpub = (function () {
     var goes = spineEl ? clean(spineEl.getAttribute("page-progression-direction")).toLowerCase() : "";
     // A book that doesn't say, as an EPUB 2 one never can, goes the way its language is
     // written, as Readium takes it
-    turnBar.dir = goes === "rtl" || (goes !== "ltr" && writtenRightToLeft(host.lang)) ? "rtl" : "ltr";
+    rtlBook = goes === "rtl" || (goes !== "ltr" && writtenRightToLeft(host.lang));
     var declared = spineEl && byId[spineEl.getAttribute("toc")];
     return { nav: nav, ncx: declared || ncx };
   }
@@ -1241,10 +1338,10 @@ var vwEpub = (function () {
     if (watching) watching.disconnect();
     watching = null;
     if (!pictures.length || !window.IntersectionObserver) return;
-    watching = new IntersectionObserver(function (seen) {
+    watching = new IntersectionObserver(function (seen, observer) {
       for (var i = 0; i < seen.length; i++) {
         if (!seen[i].isIntersecting) continue;
-        watching.unobserve(seen[i].target);
+        observer.unobserve(seen[i].target);
         weigh(seen[i].target);
       }
     }, { rootMargin: "100% 0px" });
@@ -1560,10 +1657,10 @@ var vwEpub = (function () {
   /* How far down the chapter the top of the screen is, from 0 to just under 1 */
   function fraction() {
     var box = page.getBoundingClientRect();
-    var root = document.documentElement;
     // The foot of a chapter cannot be brought to the top of the screen, so being as far down
     // as the page goes is what counts as its last page
-    if (window.pageYOffset > 0 && window.pageYOffset + window.innerHeight >= root.scrollHeight - 2) {
+    if ((leaves.length === 1 || shown === spine.length - 1) && window.pageYOffset > 0 &&
+        box.bottom <= window.innerHeight + 2) {
       return 0.999999;
     }
     return Math.max(0, Math.min(0.999999, (vwTopPx - box.top) / (box.height || 1)));
@@ -1611,8 +1708,8 @@ var vwEpub = (function () {
 
   /* Whether enough of a box is below [top] for it to be what the reader is looking at: half
      of a line of words, or two dozen pixels of anything taller */
-  function showing(box, top) {
-    return !!box && box.height > 0 && box.bottom - top >= Math.min(box.height / 2, 24);
+  function showing(box, top, least) {
+    return !!box && box.height > 0 && box.bottom - top >= (least || Math.min(box.height / 2, 24));
   }
 
   /* The box of the line that letter [k] of a text is on, or of its last line for [last]. A
@@ -1636,18 +1733,18 @@ var vwEpub = (function () {
    * is passed over with all that is in it, so a long chapter costs a look at each of its
    * paragraphs and at the letters of one.
    */
-  function firstShowing(el, top) {
+  function firstShowing(el, top, least) {
     for (var n = el.firstChild; n; n = n.nextSibling) {
       if (n.nodeType === 3) {
         if (!/\S/.test(n.data)) continue;
         var end = lineOf(n, 0, true);
-        if (!showing(end, top)) continue;
+        if (!showing(end, top, least)) continue;
         // Its lines run down the page, so the first of them showing is found by halving
         var lo = 0;
         var hi = n.data.length - 1;
         while (lo < hi) {
           var mid = (lo + hi) >> 1;
-          if (showing(lineOf(n, mid) || end, top)) hi = mid;
+          if (showing(lineOf(n, mid) || end, top, least)) hi = mid;
           else lo = mid + 1;
         }
         return { node: n, at: lo };
@@ -1655,12 +1752,12 @@ var vwEpub = (function () {
       if (n.nodeType !== 1) continue;
       var box = n.getBoundingClientRect();
       if (COUNTED.test(local(n))) {
-        if (showing(box, top)) return { node: n, at: 0 };
+        if (showing(box, top, least)) return { node: n, at: 0 };
         continue;
       }
       // Something with no height is not a box at all, and what is in it may be anywhere
       if (box.height > 0 && box.bottom <= top) continue;
-      var found = firstShowing(n, top);
+      var found = firstShowing(n, top, least);
       if (found) return found;
     }
     return null;
@@ -1703,6 +1800,9 @@ var vwEpub = (function () {
   function rest() {
     settling = 0;
     if (shown < 0 || !onPage || page.style.opacity === "0") return;
+    track();
+    cover();
+    grow();
     readOn();
     // Where a change of type size left it, the place is still the letter that was kept on
     // top. Worked out again it would be the start of that letter's line, a little earlier
@@ -1715,7 +1815,9 @@ var vwEpub = (function () {
 
   /* How many letters and pictures of the chapter are above the screen as it stands */
   function here() {
-    var first = window.pageYOffset > 0 ? firstShowing(onPage, topEdge()) : null;
+    var under = leaves.length > 1
+      ? page.getBoundingClientRect().top < topEdge() - 1 : window.pageYOffset > 0;
+    var first = under ? firstShowing(onPage, topEdge()) : null;
     return first ? countBefore(first.node, first.at) : 0;
   }
 
@@ -1733,15 +1835,76 @@ var vwEpub = (function () {
   /* Puts the screen at [to]: { frag } a place the book names, { past } that many letters and
      pictures into the chapter, or anything else its top, with the strip above it in view. */
   function place(to) {
+    if (to && to.end) {
+      // The last screen of the chapter, which a page turned back into it lands on
+      var bottom = page.getBoundingClientRect().bottom;
+      window.scrollTo(0, Math.max(0, window.pageYOffset + bottom - window.innerHeight));
+      align();
+      return;
+    }
     var mark = to && to.frag ? named(to.frag) : null;
     var box = !mark && to && to.past > 0 ? boxAt(to.past) : null;
     if (mark) {
       mark.scrollIntoView();
     } else if (box) {
       window.scrollTo(0, window.pageYOffset + box.top - topEdge());
+    } else if (leaves.length > 1) {
+      window.scrollBy(0, page.getBoundingClientRect().top - topEdge());
     } else {
       window.scrollTo(0, 0);
     }
+  }
+
+  /* The box of the first line or picture that runs past [y] on the screen, or null */
+  function cutAt(y) {
+    var found = onPage && firstShowing(onPage, y, 1);
+    if (!found) return null;
+    return found.node.nodeType === 3 ? lineOf(found.node, found.at) : found.node.getBoundingClientRect();
+  }
+
+  /* Brings a line cut by the top of the screen off it, unless it is something too tall for that */
+  function align() {
+    var top = topEdge();
+    var cut = cutAt(top);
+    if (cut && cut.top < top - 1 && cut.height < (window.innerHeight - top) / 2) {
+      window.scrollBy(0, cut.bottom - top);
+    }
+  }
+
+  /* On a paged book, hides the line the foot of the screen cuts through: it heads the next screen */
+  function cover() {
+    if (!paged) return;
+    var h = window.innerHeight;
+    var cut = opened ? cutAt(h) : null;
+    mask.style.height = cut && cut.top < h && cut.height < (h - topEdge()) / 2 ? (h - cut.top) + "px" : "0";
+  }
+
+  /* A screen on, for a tap or swipe toward the right side of a book that goes from left to right */
+  function turnScreen(right) {
+    if (!opened || !onPage || !panel.hidden || !linkBox.hidden) return;
+    var h = window.innerHeight;
+    var top = topEdge();
+    var step = h - top;
+    moved = true;
+    if (before) before.touched = true;
+    if (right !== rtlBook) {
+      var cut = cutAt(h);
+      if (!cut) {
+        if (shown + 1 < spine.length) go(shown + 1, null);
+        return;
+      }
+      var by = cut.top - top;
+      // Something that fills the screen is gone past a screen at a time
+      window.scrollBy(0, by < step / 2 ? step : by);
+    } else {
+      if (window.pageYOffset <= 0) {
+        if (shown > 0) go(shown - 1, { end: true });
+        return;
+      }
+      window.scrollBy(0, -step);
+      align();
+    }
+    cover();
   }
 
   /* The element in the middle of the screen, which a search has just brought there */
@@ -1775,37 +1938,14 @@ var vwEpub = (function () {
     for (var name in attrs) el.setAttribute(name, attrs[name]);
   }
 
-  /*
-   * Puts chapter [i] on the page, which must have been read already.
-   *
-   * In two steps, because find.js needs the first to be done by the time this returns: the
-   * chapter's words go in at once, unseen, and its stylesheets and pictures follow when the
-   * zip has given them up. [quiet] is a search bringing the chapter up for a match in it,
-   * which places the screen itself, so what it brought to the middle is kept there while
-   * the chapter is dressed and nothing is said to find.js about a change it made.
-   */
-  function show(i, to, quiet) {
-    var made = spine[i].ready;
-    var mine = ++turn;
-    var base = spine[i].path;
-    release();
-    shown = i;
-    moved = false;
-    setToFit = [];
-    heldAt = -1;
-    above = to && to.past > 0 ? to.past : 0;
-    // Said at once, and the line they come to rest on when the chapter is dressed: the app
-    // hears how far through the book this chapter is as soon as it is up, and kept with the
-    // place it had, a book left in that moment would reopen in the chapter before
-    tell();
-
+  /* Puts a chapter's words into the current leaf, unseen until dress() has its styles */
+  function lay(made) {
     var html = document.createElement("html");
     var body = made.body.cloneNode(true);
     dressLike(html, made.html);
     dressLike(body, made.own);
     html.appendChild(body);
     drawn = made.drawn;
-    flow();
     page.className = drawn ? "vw-page vw-fixed" : "vw-page vw-flow";
     page.style.height = "";
     if (drawn) {
@@ -1819,41 +1959,82 @@ var vwEpub = (function () {
     page.style.opacity = "0";
     page.appendChild(html);
     onPage = body;
+    return body;
+  }
 
-    putCaption(where, nameOf(i));
-    prev.disabled = i <= 0;
-    next.disabled = i >= spine.length - 1;
-    if (!quiet) place(to);
-
+  /* Reads from the zip what the chapter laid in [body] needs */
+  function needs(made, body, base) {
     var styled = Promise.all(made.styles.map(function (s) {
       return s.path ? sheet(s.path) : fitted(s.css, base);
     }));
-    Promise.all([styled, fetched(body, base)]).then(function (got) {
+    return Promise.all([styled, fetched(body, base)]);
+  }
+
+  /* Puts what needs() answered onto the current leaf */
+  function dress(got, body) {
+    var fonts = "";
+    var night = !drawn && !!darkPhone && darkPhone.matches;
+    got[0].forEach(function (s) {
+      var el = document.createElement("style");
+      el.textContent = s.css;
+      bookSheets.appendChild(el);
+      fonts += s.faces;
+      try { if (night && el.sheet) inkRules(el.sheet.cssRules); } catch (e) { /* as the book ruled it */ }
+    });
+    faces.textContent = fonts;
+    got[1]();
+    if (night) {
+      var ruled = body.querySelectorAll('[style*="border"]');
+      for (var r = 0; r < ruled.length; r++) inkEdges(ruled[r].style);
+    }
+    watch(night ? got[1].clear : []);
+    page.style.opacity = "";
+    fit();
+  }
+
+  /*
+   * Puts chapter [i] on the page in place of what is there. It must have been read already.
+   *
+   * In two steps, because find.js needs the first to be done by the time this returns: the
+   * chapter's words go in at once, unseen, and its stylesheets and pictures follow when the
+   * zip has given them up. [quiet] is a search bringing the chapter up for a match in it,
+   * which places the screen itself, so what it brought to the middle is kept there while
+   * the chapter is dressed and nothing is said to find.js about a change it made.
+   */
+  function show(i, to, quiet) {
+    var made = spine[i].ready;
+    var mine = ++turn;
+    var base = spine[i].path;
+    dressing = true;
+    alone();
+    release();
+    shown = i;
+    current.i = i;
+    moved = false;
+    setToFit = [];
+    heldAt = -1;
+    above = to && to.past > 0 ? to.past : 0;
+    mask.style.height = "0";
+    // Said at once, and the line they come to rest on when the chapter is dressed: the app
+    // hears how far through the book this chapter is as soon as it is up, and kept with the
+    // place it had, a book left in that moment would reopen in the chapter before
+    tell();
+
+    var body = lay(made);
+    flow();
+    putCaption(where, nameOf(i));
+    if (!quiet) place(to);
+
+    needs(made, body, base).then(function (got) {
       if (mine !== turn) return null;
       var keep = quiet ? middle() : null;
-      var fonts = "";
-      var night = !drawn && !!darkPhone && darkPhone.matches;
-      got[0].forEach(function (s) {
-        var el = document.createElement("style");
-        el.textContent = s.css;
-        bookSheets.appendChild(el);
-        fonts += s.faces;
-        try { if (night && el.sheet) inkRules(el.sheet.cssRules); } catch (e) { /* as the book ruled it */ }
-      });
-      faces.textContent = fonts;
-      got[1]();
-      if (night) {
-        var ruled = body.querySelectorAll('[style*="border"]');
-        for (var r = 0; r < ruled.length; r++) inkEdges(ruled[r].style);
-      }
-      watch(night ? got[1].clear : []);
-      page.style.opacity = "";
-      fit();
+      dress(got, body);
       if (keep) keep.scrollIntoView({ block: "center" });
       else if (!quiet) place(to);
       return settled(body).then(function () { return keep; });
     }).then(function (keep) {
       if (mine !== turn) return;
+      dressing = false;
       // Again now that the pictures have their sizes
       fit();
       if (!moved) {
@@ -1863,7 +2044,6 @@ var vwEpub = (function () {
       if (!opened) {
         opened = true;
         bar.hidden = false;
-        turnBar.hidden = false;
         vwStatusDone();
       }
       report();
@@ -1872,16 +2052,126 @@ var vwEpub = (function () {
       // Last, so that nothing above waits on it
       rest();
     }).catch(function (e) {
+      if (mine === turn) dressing = false;
       page.style.opacity = "";
       if (!opened) fail(e);
     });
   }
 
+  /*
+   * Reads chapter [i], the one just before or after those on a scrolled page, and joins it on.
+   * It is dressed aside, out of the flow, so that it goes in at its full height in one step.
+   */
+  function hang(i) {
+    var mine = epoch;
+    return load(i).then(function () {
+      if (mine !== epoch) return null;
+      var made = spine[i].ready;
+      var leaf = makeLeaf();
+      leaf.i = i;
+      leaf.el.className = "vw-leaf vw-aside";
+      host.appendChild(leaf.el);
+      var body = within(leaf, function () { return lay(made); });
+      var needed = within(leaf, function () { return needs(made, body, spine[i].path); });
+      return needed.then(function (got) {
+        if (mine !== epoch) return drop(leaf);
+        within(leaf, function () { dress(got, body); });
+        return settled(body).then(function () {
+          if (mine !== epoch) return drop(leaf);
+          within(leaf, fit);
+          join(leaf);
+        });
+      }).catch(function (e) {
+        drop(leaf);
+        throw e;
+      });
+    });
+  }
+
+  /* Puts [leaf] before or after the others, without moving what the reader is looking at */
+  function join(leaf) {
+    var was = current.el.getBoundingClientRect().top;
+    if (leaf.i < leaves[0].i) {
+      host.insertBefore(leaf.el, leaves[0].el);
+      leaves.unshift(leaf);
+    } else {
+      host.appendChild(leaf.el);
+      leaves.push(leaf);
+    }
+    leaf.el.className = "vw-leaf";
+    window.scrollBy(0, current.el.getBoundingClientRect().top - was);
+  }
+
+  /* On a scrolled page, joins on the chapter the reader is coming to, one at a time */
+  function grow() {
+    if (paged || growing || dressing || !opened || shown < 0 || !panel.hidden) return;
+    var h = window.innerHeight;
+    var first = leaves[0];
+    var last = leaves[leaves.length - 1];
+    var i = -1;
+    if (last.i + 1 < spine.length && last.el.getBoundingClientRect().bottom < 3 * h) i = last.i + 1;
+    else if (first.i > 0 && first.el.getBoundingClientRect().top > -1.5 * h) i = first.i - 1;
+    if (i < 0) return;
+    growing = true;
+    hang(i).then(function () {
+      growing = false;
+      shrink();
+      setTimeout(grow, 0);
+    }, function () {
+      growing = false;
+    });
+  }
+
+  /* Lets go of chapters left well behind, so a long book does not pile up on the page */
+  function shrink() {
+    var h = window.innerHeight;
+    while (leaves.length > 1) {
+      var first = leaves[0];
+      var last = leaves[leaves.length - 1];
+      if (first !== current && first.el.getBoundingClientRect().bottom < -4 * h) {
+        var was = current.el.getBoundingClientRect().top;
+        drop(leaves.shift());
+        window.scrollBy(0, current.el.getBoundingClientRect().top - was);
+      } else if (last !== current && last.el.getBoundingClientRect().top > 5 * h) {
+        drop(leaves.pop());
+      } else {
+        return;
+      }
+    }
+  }
+
+  /* Whether nothing of [leaf] is left to read below [top]: the margin under its last line is not */
+  function spent(leaf, top) {
+    var bottom = leaf.el.getBoundingClientRect().bottom;
+    if (bottom <= top + 1) return true;
+    // Only near the end of a chapter are its lines worth looking through
+    if (bottom > top + window.innerHeight / 4) return false;
+    return within(leaf, function () { return !firstShowing(onPage, top); });
+  }
+
+  /* Takes the chapter at the top of the screen as the one being read */
+  function track() {
+    if (leaves.length < 2) return;
+    var top = topEdge();
+    var k = 0;
+    while (k < leaves.length - 1 && spent(leaves[k], top)) k++;
+    if (leaves[k] === current) return;
+    use(leaves[k]);
+    shown = current.i;
+    heldAt = -1;
+    above = 0;
+    flow();
+    putCaption(where, nameOf(shown));
+    vwFind.changed();
+    trim();
+  }
+
   function go(i, to) {
     if (i < 0 || i >= spine.length) return Promise.resolve();
-    if (i === shown && onPage) {
+    if (i === shown && onPage && leaves.length === 1) {
       place(to);
       report();
+      cover();
       return Promise.resolve();
     }
     var mine = ++turn;
@@ -1913,6 +2203,9 @@ var vwEpub = (function () {
     count: function () { return spine.length; },
     root: function (i) {
       if (i === shown && onPage) return onPage;
+      for (var k = 0; k < leaves.length; k++) {
+        if (leaves[k] !== current && leaves[k].i === i) return leaves[k].onPage;
+      }
       if (spine[i].ready) return spine[i].ready.body;
       // Asked for a chapter that is not in memory, which only a search does
       readWholeBook();
@@ -1934,7 +2227,8 @@ var vwEpub = (function () {
      Back while something of the page's own is open over the book */
   window.vwPageCommand = function (msg) {
     var verb = msg.charAt(0);
-    if (verb === "o" && opened) showContents(true);
+    if (verb === "w") turnScreen(msg.charAt(1) === ">");
+    else if (verb === "o" && opened) showContents(true);
     else if (verb === "x") closeOver();
   };
 
@@ -2104,9 +2398,6 @@ var vwEpub = (function () {
 
   openContents.addEventListener("click", function () { showContents(true); });
   closeContents.addEventListener("click", function () { showContents(false); });
-  // Turning the chapter or choosing one is going on with the book, and Back is for leaving
-  prev.addEventListener("click", function () { forget(); go(shown - 1, null); });
-  next.addEventListener("click", function () { forget(); go(shown + 1, null); });
   linkCopy.addEventListener("click", copyLink);
   linkClose.addEventListener("click", function () { showLink(""); });
   // A tap beside the box, on the book behind it, puts it away as well
@@ -2153,7 +2444,7 @@ var vwEpub = (function () {
    * shows the address, for the reader to copy: WaterView opens no web address, here or in any
    * other viewer, and nothing a document says is handed on to a browser.
    */
-  shadow.addEventListener("click", function (e) {
+  function linked(leaf, e) {
     var a = linkAt(e.target);
     if (!a) return;
     // First, and whatever the link says of itself, so that no tap in a book is ever the
@@ -2165,6 +2456,9 @@ var vwEpub = (function () {
       details.open = !details.open;
       return;
     }
+    // The chapter tapped, which may be further down the screen than the one at its top
+    use(leaf);
+    shown = leaf.i;
     var href = a.getAttribute("href") || a.getAttributeNS(XLINK, "href");
     if (!href) return;
     var at = resolve(spine[shown].path, href);
@@ -2182,12 +2476,36 @@ var vwEpub = (function () {
       if (back && shown === back.i && near(back.past)) forget();
       else remember(from);
     });
+  }
+
+  /* What a tap may be on that is the page's own to answer, rather than the app's */
+  var ANSWERS = /^(a|area|button|summary|input|select|textarea|label|audio|video)$/;
+
+  window.addEventListener("click", function (e) {
+    if (e.defaultPrevented || !opened || !panel.hidden || !linkBox.hidden) return;
+    var path = e.composedPath ? e.composedPath() : [e.target];
+    for (var i = 0; i < path.length; i++) {
+      var el = path[i];
+      if (el.nodeType !== 1) continue;
+      if (ANSWERS.test(local(el)) || /^(epub-bar|epub-contents|epub-link)$/.test(el.id)) return;
+    }
+    if (String(window.getSelection())) return;
+    vwFind.post("tap " + (e.clientX / window.innerWidth).toFixed(3) + " " +
+      (e.clientY / window.innerHeight).toFixed(3));
   });
 
-  // A middle click is not a click, and would open the link in a page of its own
-  shadow.addEventListener("auxclick", function (e) {
-    if (linkAt(e.target)) e.preventDefault();
-  });
+  /* A paged book does not scroll under the finger: a swipe across it turns it */
+  var swipe = null;
+  window.addEventListener("touchstart", function (e) {
+    swipe = paged && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  window.addEventListener("touchend", function (e) {
+    if (!swipe) return;
+    var dx = e.changedTouches[0].clientX - swipe.x;
+    var dy = e.changedTouches[0].clientY - swipe.y;
+    swipe = null;
+    if (Math.abs(dx) >= window.innerWidth * 0.15 && Math.abs(dx) > Math.abs(dy)) turnScreen(dx < 0);
+  }, { passive: true });
 
   var reporting = false;
   window.addEventListener("scroll", function () {
@@ -2207,7 +2525,9 @@ var vwEpub = (function () {
     reporting = true;
     requestAnimationFrame(function () {
       reporting = false;
+      track();
       report();
+      grow();
     });
   }, { passive: true });
 
@@ -2221,7 +2541,7 @@ var vwEpub = (function () {
     gaugeTall = typeTall();
     ownSize();
     if (shown < 0 || !onPage) return;
-    refit();
+    leaves.forEach(function (leaf) { within(leaf, refit); });
     if (!settling) {
       place(above > 0 ? { past: above } : null);
       heldAt = window.pageYOffset;
@@ -2245,6 +2565,7 @@ var vwEpub = (function () {
   // The keyboard coming up changes the height alone, which moves nothing in a chapter
   window.addEventListener("resize", function () {
     if (window.innerWidth !== across) relaid();
+    else cover();
   });
 
   function typeTall() {

@@ -191,6 +191,27 @@ class SettingsActivity : AppCompatActivity() {
                 .show()
         }
 
+        val bookModeValue = findViewById<TextView>(R.id.bookReadingModeValue)
+        fun refreshBookMode() {
+            bookModeValue.setText(
+                if (Settings.bookHorizontalPages(this)) R.string.pdf_reading_mode_horizontal
+                else R.string.pdf_reading_mode_scroll
+            )
+        }
+        findViewById<View>(R.id.bookReadingModeRow).setOnClickListener {
+            val checked = if (Settings.bookHorizontalPages(this)) 1 else 0
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.pdf_reading_mode)
+                .setSingleChoiceItems(R.array.pdf_reading_mode_choices, checked) { dialog, which ->
+                    Settings.setBookHorizontalPages(this, which == 1)
+                    refreshBookMode()
+                    dialog.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+        refreshBookMode()
+
         val pdfModeRow = findViewById<View>(R.id.pdfReadingModeRow)
         val pdfModeValue = findViewById<TextView>(R.id.pdfReadingModeValue)
         fun refreshPdfMode() {

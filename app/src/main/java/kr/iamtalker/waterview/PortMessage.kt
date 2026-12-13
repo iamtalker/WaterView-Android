@@ -33,6 +33,9 @@ internal object PortCommand {
 
     fun clear() = "c"
 
+    /** Turn a book a screen on or back. */
+    fun turnBook(forward: Boolean) = if (forward) "w>" else "w<"
+
     /** Go to a page, one based. Bounds are checked again inside the page. */
     fun goToPage(n: Int) = "g$n"
 
@@ -102,6 +105,9 @@ internal sealed interface PortMessage {
      * [Page], and what the book reopens at. See [Positions.Place].
      */
     data class Place(val chapter: Int, val past: Int) : PortMessage
+
+    /** A book was tapped, but not on a link or a button: [x] and [y] as fractions of the screen. */
+    data class Tap(val x: Float, val y: Float) : PortMessage
 
     /**
      * The page has something for Back to do before it leaves the viewer, or no longer has: a
@@ -193,6 +199,12 @@ internal fun parsePortMessage(data: String?): PortMessage? {
         return PortMessage.Timing(nums[0], nums[1], nums[2], nums[3], nums[4], nums[5])
     }
     if (said.size != 3) return null
+
+    if (said[0] == "tap") {
+        val x = said[1].toFloatOrNull() ?: return null
+        val y = said[2].toFloatOrNull() ?: return null
+        return if (x in 0f..1f && y in 0f..1f) PortMessage.Tap(x, y) else null
+    }
 
     if (said[0] == "at") {
         val chapter = said[1].toIntOrNull() ?: return null

@@ -57,7 +57,7 @@ body { font-family: sans-serif; }
 /* An element with a display of its own would otherwise ignore the attribute */
 [hidden] { display: none !important; }
 
-.epub-bar, .epub-turn, .epub-contents-head {
+.epub-bar, .epub-contents-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -68,10 +68,29 @@ body { font-family: sans-serif; }
 }
 
 .epub-bar { border-bottom: 1px solid var(--epub-line); }
-.epub-turn { border-top: 1px solid var(--epub-line); padding-bottom: 24px; }
+
+/* The chapters under one another. One being made ready is laid out out of sight */
+#book { position: relative; }
+.vw-aside { position: absolute; top: 0; right: 0; left: 0; visibility: hidden; }
+
+/* A paged book is moved by taps and swipes alone, a screen at a time, so there is room under
+   a chapter for its last lines to come to the top, and the finger does not scroll it */
+.vw-paged body { touch-action: none; padding-bottom: 100vh; }
+.vw-paged .epub-contents, .vw-paged .epub-link-address { touch-action: pan-y; }
+
+.epub-mask {
+  position: fixed;
+  z-index: 800;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 0;
+  pointer-events: none;
+  background: var(--epub-paper);
+}
 
 /* 48 px, the least Android asks of anything tapped, and this page is laid out in dp */
-.epub-bar button, .epub-turn button, .epub-contents button, .epub-link button {
+.epub-bar button, .epub-contents button, .epub-link button {
   min-height: 48px;
   padding: 0 12px;
   border: 0;
@@ -83,15 +102,6 @@ body { font-family: sans-serif; }
   color: #af2d18;
   color: var(--vw-accent);
 }
-
-.epub-turn button[disabled] { color: var(--epub-quiet); opacity: 0.5; }
-
-/* Half the strip each, since Next is tapped at the foot of every chapter and of every page
-   of a comic: the word stays in its corner and the whole of its side takes the tap. The
-   strip goes the way the book does, so in a book read right to left Next is on the left */
-.epub-turn button { flex: 1; }
-#epub-prev { text-align: start; }
-#epub-next { text-align: end; }
 
 .epub-where {
   min-width: 0;
@@ -254,5 +264,5 @@ body { font-family: sans-serif; }
 /* A book printed from here would be the one chapter on screen, so nothing offers it; this
    only keeps the page's own parts off any paper that does come out. */
 @media print {
-  .epub-bar, .epub-turn, .epub-contents, .epub-link { display: none !important; }
+  .epub-bar, .epub-contents, .epub-link, .epub-mask { display: none !important; }
 }

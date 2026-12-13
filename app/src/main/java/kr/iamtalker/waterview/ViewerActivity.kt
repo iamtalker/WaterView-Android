@@ -859,6 +859,7 @@ open class ViewerActivity : AppCompatActivity() {
     private var appliedPdfSplitWide: Boolean? = null
     private var appliedPdfHorizontal: Boolean? = null
     private var appliedTextHorizontal: Boolean? = null
+    private var appliedBookHorizontal: Boolean? = null
 
     private fun mangaConfig() = MangaConfig(
         Settings.mangaRightToLeft(this),
@@ -868,6 +869,7 @@ open class ViewerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (appliedMangaConfig?.let { it != mangaConfig() } == true ||
+            appliedBookHorizontal?.let { it != Settings.bookHorizontalPages(this) } == true ||
             (currentKind == FileKind.TEXT &&
                 appliedTextHorizontal?.let { it != Settings.textHorizontalPages(this) } == true) ||
             (currentKind in setOf(FileKind.PDF, FileKind.PDF_SIMPLE) &&
@@ -1096,9 +1098,14 @@ open class ViewerActivity : AppCompatActivity() {
         val pdf = currentKind in setOf(FileKind.PDF, FileKind.PDF_SIMPLE)
         val pageButtons = findViewById<View>(R.id.bottomPrev)
         val nextButton = findViewById<View>(R.id.bottomNext)
-        val showPdfPageButtons = !pdf || Settings.pdfHorizontalPages(this)
-        pageButtons.visibility = if (showPdfPageButtons) View.VISIBLE else View.GONE
-        nextButton.visibility = if (showPdfPageButtons) View.VISIBLE else View.GONE
+        // Read by scrolling, a PDF or a book has no use for them: the finger does that
+        val showPageButtons = when {
+            pdf -> Settings.pdfHorizontalPages(this)
+            currentKind == FileKind.EPUB -> Settings.bookHorizontalPages(this)
+            else -> true
+        }
+        pageButtons.visibility = if (showPageButtons) View.VISIBLE else View.GONE
+        nextButton.visibility = if (showPageButtons) View.VISIBLE else View.GONE
         // A text file has no page count, so its bar is the place down it, in thousandths
         seek.visibility = when {
             currentKind == FileKind.TEXT -> View.VISIBLE
@@ -1174,6 +1181,11 @@ open class ViewerActivity : AppCompatActivity() {
             return
         }
         val web = webView ?: return
+        // A book's page knows where its lines are and which chapter comes next, so it turns itself
+        if (kind == FileKind.EPUB && Settings.bookHorizontalPages(this)) {
+            tellPage(PortCommand.turnBook(forward))
+            return
+        }
         if (kind in setOf(FileKind.PDF, FileKind.PDF_SIMPLE) && pageTotal > 1 &&
             (pageButton || Settings.pdfHorizontalPages(this))
         ) {
@@ -1854,12 +1866,19 @@ open class ViewerActivity : AppCompatActivity() {
                             )
                         }
                         PortMessage.Locked -> if (kind == FileKind.PDF) printLocked = true
+                        // Told by the page, which alone knows a tap on a link or a button from one on the words
+                        is PortMessage.Tap -> if (book && !touchExplorationOn()) {
+                            tapAt(said.x * 1000, said.y * 1000, 1000, 1000)
+                        }
                         is PortMessage.Place -> if (book) {
                             bookPlace = Positions.Place(said.chapter, said.past)
                             // The page works its place out once it has stopped moving, and
                             // that may be after the viewer has left the screen and saved
                             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                                 savePosition()
+                            } else {
+                                // It may also be after the save that the last new page number set off
+                                savePositionSoon()
                             }
                         }
                         // A book's contents or a link's address over it, or a sheet's selected cell
@@ -2367,6 +2386,7 @@ open class ViewerActivity : AppCompatActivity() {
         textScrollReported = false
         seekingPosition = false
         if (kind == FileKind.TEXT) appliedTextHorizontal = Settings.textHorizontalPages(this)
+        if (kind == FileKind.EPUB) appliedBookHorizontal = Settings.bookHorizontalPages(this)
         if (kind == FileKind.PDF || kind == FileKind.PDF_SIMPLE) {
             appliedPdfSplitWide = Settings.pdfSplitWidePages(this)
             appliedPdfHorizontal = Settings.pdfHorizontalPages(this)
@@ -2692,6 +2712,7 @@ open class ViewerActivity : AppCompatActivity() {
                     "?name=${Uri.encode(name)}&ext=${Uri.encode(ext)}&ranged=$ranged" +
                     (if (kind == FileKind.PDF_SIMPLE && Settings.pdfSplitWidePages(this)) "&splitwide=1" else "") +
                     (if (kind in setOf(FileKind.PDF, FileKind.PDF_SIMPLE) && Settings.pdfHorizontalPages(this)) "&pageMode=1" else "") +
+                    (if (kind == FileKind.EPUB && Settings.bookHorizontalPages(this)) "&pageMode=1" else "") +
                     (if (total > 0) "&length=$total" else "") +
                     "&night=$night" +
                     (if (night == 0) "&ground=${Settings.GROUNDS[Settings.groundIndex(this)]}" else "") +

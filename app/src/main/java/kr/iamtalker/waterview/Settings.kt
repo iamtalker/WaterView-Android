@@ -24,6 +24,7 @@ object Settings {
     private const val KEY_SPLIT_WIDE_PAGES = "split_wide_pages"
     private const val KEY_PDF_HORIZONTAL = "pdf_horizontal_pages"
     private const val KEY_TEXT_HORIZONTAL = "text_horizontal_pages"
+    private const val KEY_BOOK_HORIZONTAL = "book_horizontal_pages"
     private const val KEY_PDF_SPLIT_WIDE = "pdf_split_wide_pages"
     private const val KEY_TEXT_REFLOW = "text_reflow"
     private const val KEY_APP_NIGHT = "app_night"
@@ -61,6 +62,14 @@ object Settings {
 
     fun setPdfHorizontalPages(context: Context, value: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_PDF_HORIZONTAL, value) }
+    }
+
+    /** Whether a book is read a screen at a time, by taps and swipes, rather than as one long scroll. */
+    fun bookHorizontalPages(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BOOK_HORIZONTAL, false)
+
+    fun setBookHorizontalPages(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean(KEY_BOOK_HORIZONTAL, value) }
     }
 
     /** Whether plain text lays out as sideways columns rather than a vertical scroll. */
